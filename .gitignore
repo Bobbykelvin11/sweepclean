@@ -1,0 +1,12 @@
+.build/
+*.xcodeproj/
+DerivedData/
+ios/SweepClean/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore/*.p12
+android/gradlew
+android/gradlew.bat
+android/gradle/wrapper/
