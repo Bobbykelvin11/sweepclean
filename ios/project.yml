@@ -1,0 +1,47 @@
+name: SweepClean
+options:
+  bundleIdPrefix: com.bobbymedia
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.10"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_STRICT_CONCURRENCY: minimal
+
+targets:
+  SweepClean:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: SweepClean
+        excludes:
+          - "Info.plist"
+      - path: Shared/Core
+    dependencies:
+      - sdk: Photos.framework
+      - sdk: Contacts.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bobbymedia.sweepclean
+        PRODUCT_NAME: SweepClean
+        INFOPLIST_FILE: SweepClean/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+
+schemes:
+  SweepClean:
+    build:
+      targets:
+        SweepClean: all
