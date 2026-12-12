@@ -1,0 +1,179 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 platforms;android-36 build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Gradle wrapper
+        run: |
+          gradle wrapper --gradle-version 8.11.1 --distribution-type bin
+          chmod +x gradlew
+          ./gradlew --version
+
+      - name: Decode signing key
+        run: |
+          base64 -d keystore/sweepclean.p12.b64 > keystore/sweepclean.p12
+          ls -l keystore
+
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Test summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          t = f = e = s = 0
+          for p in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              r = ET.parse(p).getroot()
+              t += int(r.get("tests", 0)); f += int(r.get("failures", 0)); e += int(r.get("errors", 0)); s += int(r.get("skipped", 0))
+          print(f"ANDROID TESTS: {t} run, {f} failures, {e} errors, {s} skipped")
+          PY
+
+      - name: Build release APK
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Verify APK signature
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT=$ANDROID_HOME/build-tools/35.0.0
+          $BT/apksigner verify --verbose --print-certs "$APK" | head -20
+          $BT/aapt2 dump badging "$APK" | grep -E "package:|sdkVersion|targetSdkVersion|application-label" | head
+          $BT/aapt2 dump permissions "$APK" | head -20
+          cp "$APK" ../SweepClean.apk
+          ls -l ../SweepClean.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SweepClean-apk
+          path: SweepClean.apk
+          if-no-files-found: error
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-reports
+          path: android/app/build/test-results/
+          if-no-files-found: ignore
+
+  build-ios:
+    name: iOS IPA
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest stable Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1 || true)
+          if [ -z "$X" ]; then X=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | grep -vi beta | sort -V | tail -1 || true); fi
+          if [ -n "$X" ]; then sudo xcode-select -s "$X/Contents/Developer"; fi
+          xcodebuild -version
+          swift --version
+
+      - name: Unit tests (dHash clustering, blur, duplicates, contacts, bytes)
+        run: |
+          set +e
+          swift test > swift-test.log 2>&1
+          rc=$?
+          grep -E "error:|failed|Executed" swift-test.log | sort -u | head -80
+          tail -20 swift-test.log
+          exit $rc
+
+      - name: Generate AppIcon
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/icon-venv/bin/python" scripts/generate_icon.py
+
+      - name: Install XcodeGen
+        run: brew install xcodegen || brew upgrade xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Archive iOS (unsigned)
+        run: |
+          xcodebuild archive -project SweepClean.xcodeproj -scheme SweepClean \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/SweepClean.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            > archive-ios.log 2>&1 || { echo "::group::errors"; grep -E "error:" archive-ios.log | sort -u | head -150; echo "::endgroup::"; tail -60 archive-ios.log; exit 1; }
+          grep -E "error:|warning:" archive-ios.log | grep -v "deprecated" | grep -E "SweepClean/|Shared/Core" | sort -u | head -60 || true
+          tail -5 archive-ios.log
+
+      - name: Verify bundle
+        run: |
+          set -e
+          APP=$(find "$RUNNER_TEMP/SweepClean.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          plutil -lint "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist" | grep -qx com.bobbymedia.sweepclean
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist" | grep -qx 1.0.0
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryUsageDescription" "$APP/Info.plist" > /dev/null
+          /usr/libexec/PlistBuddy -c "Print :NSContactsUsageDescription" "$APP/Info.plist" > /dev/null
+          test ! -d "$APP/PlugIns" || { echo "Unexpected extensions"; ls "$APP/PlugIns"; exit 1; }
+          test -f "$APP/Assets.car" || { echo "Missing asset catalog"; exit 1; }
+          lipo -info "$APP/SweepClean"
+          ls -la "$APP"
+
+      - name: Package IPA
+        run: |
+          set -e
+          mkdir -p ipa/Payload
+          cp -R "$APP" ipa/Payload/
+          cd ipa
+          zip -qry ../../SweepClean.ipa Payload
+          cd ..
+          ls -lh ../SweepClean.ipa
+          unzip -l ../SweepClean.ipa | head -30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SweepClean-ipa
+          path: SweepClean.ipa
+          if-no-files-found: error
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-build-logs
+          path: ios/*.log
+          if-no-files-found: ignore
